@@ -8,7 +8,7 @@ use gpui_kit::component::{
     dialog::{DialogClose, DialogFooter},
     h_flex,
     input::{Input, InputEvent, InputState},
-    menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
+    menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
     v_flex,
 };
 use gpui_kit::{
@@ -16,6 +16,10 @@ use gpui_kit::{
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
+
+/// Fixed navigation rail. The detail pane owns the rest of the window, so
+/// every header and row calculation below subtracts this width.
+const SIDEBAR_WIDTH: f32 = 240.0;
 
 pub struct ExplorerView {
     model: Entity<AppModel>,
@@ -132,7 +136,7 @@ impl ExplorerView {
         let selection = self.model.read(cx).selection.clone();
         let page = self.model.read(cx).explorer_page;
         let trash_page = page == ExplorerPage::Trash;
-        let mut bar = h_flex().gap_2().items_center();
+        let mut bar = h_flex().flex_wrap().gap_2().items_center();
         if trash_page {
             bar = bar
                 .child(
@@ -337,27 +341,14 @@ impl Render for ExplorerView {
         };
         let model = self.model.clone();
 
-        let sidebar = v_flex()
-            .w(px(240.))
-            .h_full()
-            .p_2()
+        // Notebooks and note filters scroll; the app-level destinations stay
+        // pinned to the bottom so they never fall off a short window.
+        let sidebar_nav = v_flex()
+            .id("sidebar-nav")
+            .flex_1()
+            .min_h(px(0.))
             .gap_1()
-            .border_r_1()
-            .border_color(cx.theme().border)
-            .child(
-                h_flex()
-                    .h(px(44.))
-                    .items_center()
-                    .gap_2()
-                    .px_1()
-                    .child(Icon::new(IconName::NotebookPen))
-                    .child(
-                        div()
-                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                            .child("StickyDesk"),
-                    ),
-            )
-            .child(Input::new(&self.search))
+            .overflow_y_scroll()
             .child(
                 h_flex()
                     .h(px(28.))
@@ -466,8 +457,31 @@ impl Render for ExplorerView {
                         });
                     }
                 },
-            ))
-            .child(div().flex_1())
+            ));
+
+        let sidebar = v_flex()
+            .flex_shrink_0()
+            .w(px(SIDEBAR_WIDTH))
+            .h_full()
+            .p_2()
+            .gap_1()
+            .border_r_1()
+            .border_color(cx.theme().border)
+            .child(
+                h_flex()
+                    .h(px(44.))
+                    .items_center()
+                    .gap_2()
+                    .px_1()
+                    .child(Icon::new(IconName::NotebookPen))
+                    .child(
+                        div()
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .child("StickyDesk"),
+                    ),
+            )
+            .child(Input::new(&self.search))
+            .child(sidebar_nav)
             .child(nav_item(
                 cx,
                 "Settings",
@@ -495,89 +509,177 @@ impl Render for ExplorerView {
                 },
             ));
 
+        // Everything the header may spend is the window minus the fixed
+        // sidebar. As the window narrows, labels are dropped first, then
+        // secondary commands move into the overflow menu, and only then is
+        // the page title allowed to truncate. The detail pane must never
+        // report a min-content width larger than the space left by the
+        // sidebar: that is what pushed the note rows past the right edge.
+        let content_width = (window.bounds().size.width.as_f32() - SIDEBAR_WIDTH).max(0.);
+        let wide = content_width >= 880.;
+        let compact = content_width < 700.;
+        let tiny = content_width < 420.;
+        let show_count = content_width >= 380.;
+        let show_notebook_meta = content_width >= 420.;
+
+        let sort_label = match self.sort_by {
+            SortBy::Updated => "Updated",
+            SortBy::Created => "Created",
+            SortBy::Title => "Title",
+        };
+
+        let sort_button = if wide {
+            Button::new("sort")
+                .small()
+                .ghost()
+                .icon(IconName::ArrowDownWideNarrow)
+                .label(sort_label)
+        } else {
+            Button::new("sort")
+                .small()
+                .ghost()
+                .icon(IconName::ArrowDownWideNarrow)
+                .tooltip(format!("Sorted by {sort_label}"))
+        }
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.sort_by = match this.sort_by {
+                SortBy::Updated => SortBy::Created,
+                SortBy::Created => SortBy::Title,
+                SortBy::Title => SortBy::Updated,
+            };
+            this.sort_desc = !this.sort_desc;
+            cx.notify();
+        }));
+
+        let show_all_button = if compact {
+            Button::new("show-all")
+                .small()
+                .icon(IconName::Eye)
+                .tooltip("Show All")
+        } else {
+            Button::new("show-all")
+                .small()
+                .icon(IconName::Eye)
+                .label("Show All")
+        }
+        .on_click({
+            let model = model.clone();
+            move |_, _, cx: &mut App| windows::show_all_notes(cx, model.clone())
+        });
+
+        let hide_all_button = if compact {
+            Button::new("hide-all")
+                .small()
+                .icon(IconName::EyeOff)
+                .tooltip("Hide All")
+        } else {
+            Button::new("hide-all")
+                .small()
+                .icon(IconName::EyeOff)
+                .label("Hide All")
+        }
+        .on_click({
+            let model = model.clone();
+            move |_, _, cx: &mut App| windows::hide_all_notes(cx, model.clone())
+        });
+
+        let clipboard_button = Button::new("from-clipboard")
+            .small()
+            .icon(IconName::Clipboard)
+            .label("From Clipboard")
+            .on_click(cx.listener(|this, _, _, cx| {
+                let text = cx.read_from_clipboard().and_then(|item| {
+                    item.entries.iter().find_map(|e| match e {
+                        gpui_kit::ClipboardEntry::String(s) => Some(s.text.clone()),
+                        _ => None,
+                    })
+                });
+                windows::new_note(cx, this.model.clone(), text, None);
+            }));
+
+        let more_button = {
+            let model = model.clone();
+            Button::new("explorer-more")
+                .small()
+                .ghost()
+                .icon(IconName::Ellipsis)
+                .tooltip("More actions")
+                .dropdown_menu(move |menu, _window, _cx| {
+                    let model = model.clone();
+                    menu.item(
+                        PopupMenuItem::new("New note from clipboard")
+                            .icon(IconName::Clipboard)
+                            .on_click(move |_, _, cx: &mut App| {
+                                let text = cx.read_from_clipboard().and_then(|item| {
+                                    item.entries.iter().find_map(|e| match e {
+                                        gpui_kit::ClipboardEntry::String(s) => Some(s.text.clone()),
+                                        _ => None,
+                                    })
+                                });
+                                windows::new_note(cx, model.clone(), text, None);
+                            }),
+                    )
+                })
+        };
+
+        let new_note_button = if tiny {
+            Button::new("new-note")
+                .primary()
+                .icon(IconName::Plus)
+                .tooltip("New Note")
+        } else {
+            Button::new("new-note")
+                .primary()
+                .icon(IconName::Plus)
+                .label("New Note")
+        }
+        .on_click(cx.listener(|this, _, _, cx| {
+            let id = this.model.update(cx, |m, _| m.create_note(None, None));
+            windows::open_note_window(cx, this.model.clone(), id);
+        }));
+
+        let mut actions = h_flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap_1()
+            .child(sort_button)
+            .child(show_all_button)
+            .child(hide_all_button);
+        actions = if compact {
+            actions.child(more_button)
+        } else {
+            actions.child(clipboard_button)
+        };
+        actions = actions.child(new_note_button);
+
         let header = h_flex()
             .h(px(56.))
+            .w_full()
+            .flex_shrink_0()
+            .min_w(px(0.))
             .items_center()
-            .gap_3()
-            .px_6()
+            .gap_2()
+            .px(px(if compact { 12. } else { 24. }))
             .child(
                 div()
-                    .text_size(px(24.))
+                    .min_w(px(0.))
+                    .truncate()
+                    .text_size(px(if compact { 18. } else { 24. }))
                     .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                     .child(page_title),
             )
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(format!("{total} notes")),
-            )
-            .child(div().flex_1())
-            .child(
-                Button::new("sort")
-                    .small()
-                    .ghost()
-                    .icon(IconName::ArrowDownWideNarrow)
-                    .label(match self.sort_by {
-                        SortBy::Updated => "Updated",
-                        SortBy::Created => "Created",
-                        SortBy::Title => "Title",
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.sort_by = match this.sort_by {
-                            SortBy::Updated => SortBy::Created,
-                            SortBy::Created => SortBy::Title,
-                            SortBy::Title => SortBy::Updated,
-                        };
-                        this.sort_desc = !this.sort_desc;
-                        cx.notify();
-                    })),
-            )
-            .child(
-                Button::new("show-all")
-                    .small()
-                    .icon(IconName::Eye)
-                    .label("Show All")
-                    .on_click({
-                        let model = model.clone();
-                        move |_, _, cx: &mut App| windows::show_all_notes(cx, model.clone())
-                    }),
-            )
-            .child(
-                Button::new("hide-all")
-                    .small()
-                    .icon(IconName::EyeOff)
-                    .label("Hide All")
-                    .on_click({
-                        let model = model.clone();
-                        move |_, _, cx: &mut App| windows::hide_all_notes(cx, model.clone())
-                    }),
-            )
-            .child(
-                Button::new("from-clipboard")
-                    .small()
-                    .icon(IconName::Clipboard)
-                    .label("From Clipboard")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let text = cx.read_from_clipboard().and_then(|item| {
-                            item.entries.iter().find_map(|e| match e {
-                                gpui_kit::ClipboardEntry::String(s) => Some(s.text.clone()),
-                                _ => None,
-                            })
-                        });
-                        windows::new_note(cx, this.model.clone(), text, None);
-                    })),
-            )
-            .child(
-                Button::new("new-note")
-                    .primary()
-                    .icon(IconName::Plus)
-                    .label("New Note")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let id = this.model.update(cx, |m, _| m.create_note(None, None));
-                        windows::open_note_window(cx, this.model.clone(), id);
-                    })),
-            );
+            .when(show_count, |d| {
+                d.child(
+                    div()
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(format!("{total} notes")),
+                )
+            })
+            .child(div().flex_1().min_w(px(0.)))
+            .child(actions);
 
         let rows = v_flex()
             .id("note-rows")
@@ -592,7 +694,7 @@ impl Render for ExplorerView {
                 let selected = selection.contains(&id);
                 let title = note.title.clone();
                 let snippet = truncate(&note.doc.text.replace('\n', " "), 100);
-                let updated = fmt_dt(note.updated_dt());
+                let updated = fmt_row_dt(note.updated_dt());
                 let starred = note.starred;
                 let color = note.color;
                 let locked = note.locked;
@@ -714,10 +816,26 @@ impl Render for ExplorerView {
                     )
                     .child(
                         v_flex()
+                            .flex_shrink_0()
                             .items_end()
                             .gap_0p5()
-                            .child(div().text_xs().text_color(card_fg_muted).child(updated))
-                            .child(div().text_xs().text_color(card_fg_muted).child(notebook)),
+                            .child(
+                                div()
+                                    .whitespace_nowrap()
+                                    .text_xs()
+                                    .text_color(card_fg_muted)
+                                    .child(updated),
+                            )
+                            .when(show_notebook_meta, |d| {
+                                d.child(
+                                    div()
+                                        .max_w(px(120.))
+                                        .truncate()
+                                        .text_xs()
+                                        .text_color(card_fg_muted)
+                                        .child(notebook),
+                                )
+                            }),
                     )
                     .child(
                         gpui_kit::canvas(
@@ -773,8 +891,14 @@ impl Render for ExplorerView {
             rows.into_any_element()
         };
 
+        // The title bar is a fixed row; the work area must take exactly the
+        // rest of the window. A full-size child here overflows the column and
+        // pushes the sidebar footer below the bottom edge.
         let inner = h_flex()
-            .size_full()
+            .w_full()
+            .flex_1()
+            .min_h(px(0.))
+            .min_w(px(0.))
             .on_action(
                 cx.listener(|this, _: &crate::app::actions::NewNote, _, cx| {
                     let id = this.model.update(cx, |m, _| m.create_note(None, None));
@@ -827,10 +951,17 @@ impl Render for ExplorerView {
             .child(
                 v_flex()
                     .flex_1()
+                    .min_w(px(0.))
                     .h_full()
                     .child(header)
                     .when(!selection.is_empty(), |d| {
-                        d.child(div().px_4().pb_2().child(self.bulk_action_bar(cx)))
+                        d.child(
+                            div()
+                                .min_w(px(0.))
+                                .px_4()
+                                .pb_2()
+                                .child(self.bulk_action_bar(cx)),
+                        )
                     })
                     .child(body),
             );
@@ -1109,7 +1240,7 @@ fn notebook_item(
         .cursor(gpui_kit::CursorStyle::PointingHand)
         .on_click(on_select)
         .child(Icon::new(IconName::Folder).small())
-        .child(div().flex_1().min_w(px(0.)).child(name.clone()))
+        .child(div().flex_1().min_w(px(0.)).truncate().child(name.clone()))
         .when(count > 0, |d| {
             d.child(
                 div()
@@ -1165,10 +1296,11 @@ fn nav_item(
         .cursor(gpui_kit::CursorStyle::PointingHand)
         .on_click(on_click)
         .child(icon.small())
-        .child(div().flex_1().child(label.clone()))
+        .child(div().flex_1().min_w(px(0.)).truncate().child(label.clone()))
         .when_some(trailing, |d, trailing| {
             d.child(
                 div()
+                    .flex_shrink_0()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
                     .child(trailing),
@@ -1187,6 +1319,24 @@ fn info_row(label: &str, value: &str) -> impl IntoElement {
                 .child(label.to_string()),
         )
         .child(div().text_sm().child(value.to_string()))
+}
+
+/// Timestamps in the note list stay short so the row keeps room for the
+/// title: the time of day for today, month/day within the year, and the full
+/// date only for older notes.
+fn fmt_row_dt(dt: Option<chrono::NaiveDateTime>) -> String {
+    use chrono::Datelike as _;
+    let Some(dt) = dt else {
+        return "-".into();
+    };
+    let now = chrono::Local::now().naive_local();
+    if dt.date() == now.date() {
+        dt.format("%H:%M").to_string()
+    } else if dt.year() == now.year() {
+        dt.format("%m/%d").to_string()
+    } else {
+        dt.format("%Y/%m/%d").to_string()
+    }
 }
 
 fn fmt_dt(dt: Option<chrono::NaiveDateTime>) -> String {

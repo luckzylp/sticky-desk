@@ -56,6 +56,41 @@ dialogs.
   - hover uses `theme.muted` at low alpha; selected uses `theme.accent` at 16%;
   - notebook rows show a trailing note count in muted 12px text.
 - Do not use a centered `Button` for a sidebar row.
+- The rail is fixed: `SIDEBAR_WIDTH = 240.0` is a constant in
+  `src/app/explorer.rs` and the sidebar is `flex_shrink_0()`. The header and
+  every row compute their space as `window.bounds().width - SIDEBAR_WIDTH`.
+- Inside the rail, only the middle block scrolls: the brand row and search
+  stay at the top, Settings and About stay pinned at the bottom, and the
+  notebook + Notes list between them is the `overflow_y_scroll()` child.
+  Never leave a `flex_1()` spacer in a column taller than its content.
+
+## Explorer header and list (responsive)
+
+- The header is one fixed 56px row: page title, note count, flexible gap,
+  then the action cluster. It must be `w_full().min_w(px(0.))` so it can
+  shrink; a header that reports min-content width wider than the detail pane
+  pushes the note rows past the right edge of the window.
+- Space budget, measured on the detail pane (window minus the rail), not on
+  the window:
+  - `>= 880`: every action keeps its label, including the sort label.
+  - `620 - 880`: the sort button drops to its icon + tooltip; Show All,
+    Hide All, From Clipboard and New Note keep labels.
+  - `< 700`: the actions are compact — Show All / Hide All become icons with
+    tooltips, and From Clipboard moves into the `⋯` overflow menu as
+    `New note from clipboard`.
+  - `< 420`: New Note drops to an icon button, the title uses an 18px size
+    step, and the note count hides.
+  - `< 380`: the note count is hidden.
+- Dropping a label is only allowed when the same command keeps an icon with a
+  tooltip; moving an action into `⋯` still needs a reachable path.
+- The page title and note count `truncate()` / `whitespace_nowrap()`; the
+  count and the timestamp column are `flex_shrink_0()` so the title absorbs
+  the squeeze.
+- Note rows: the title truncates, the snippet is one ellipsised line, and the
+  right column shows a short timestamp (time today, `mm/dd` this year, full
+  date otherwise) plus the notebook name truncated to 120px. The notebook
+  line hides below 420px of detail-pane width.
+- The bulk action bar wraps (`flex_wrap()`) instead of overflowing.
 
 ## Icons and the asset source
 

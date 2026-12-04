@@ -180,6 +180,17 @@ assets/
 vendor/gpui-component patched GPUI component library
 ```
 
+## What's new in 0.6.1
+
+- Fixed the Explorer's right-hand pane: with a narrow window the header used to push the note rows
+  and cards past the window edge, so titles, timestamps and the New Note button were clipped.
+- The Explorer header is now responsive: action labels collapse to icons with tooltips, Show All and
+  Hide All keep an icon path, From Clipboard moves into an overflow menu, and the page title steps
+  down at the minimum window size.
+- Sidebar: Settings and About stay pinned to the bottom while the notebook list scrolls.
+- Note rows use shorter timestamps (time today, `mm/dd` this year, full date otherwise) so the title
+  keeps the room.
+
 ## What's new in 0.6.0
 
 - Removed the preview button from the note title bar; preview is still available from the note menu.
@@ -202,7 +213,7 @@ vendor/gpui-component patched GPUI component library
 
 ## Status
 
-The current release is **0.6.0**. StickyDesk is usable for daily notes; back up `Notes.db` before
+The current release is **0.6.1**. StickyDesk is usable for daily notes; back up `Notes.db` before
 large reorganisations or database-folder changes.
 
 ## License
